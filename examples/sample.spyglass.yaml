@@ -1,0 +1,576 @@
+name: Acme Document Intelligence Platform
+subtitle: Web App, Async Worker Pipeline & Storage
+description: |
+  Reference Spyglass diagram illustrating a React frontend, FastAPI gateway, background Python document worker, PostgreSQL/Redis persistence, and external Auth and LLM providers.
+
+resources:
+- name: Package
+  abstract: true
+  style: dashed
+  backgroundColor: "#fafafa"
+
+- name: TypeScript Module
+  abstract: true
+  color: "#3178c6"
+  icon: Dev/typescript.svg
+
+- name: React View
+  abstract: true
+  color: "#3d8ea4"
+  icon: Dev/react.svg
+
+- name: Python Service
+  abstract: true
+  color: "#306998"
+  icon: Dev/python.svg
+
+- name: FastAPI Router
+  abstract: true
+  color: "#009688"
+  icon: Dev/fastapi.svg
+
+- name: Database
+  abstract: true
+  color: "#336791"
+  icon: Networking/database.svg
+
+- name: External Service
+  abstract: true
+  color: DimGray
+  icon: Networking/cloud-hosting.svg
+
+- name: Source File
+  abstract: true
+  level: file
+  style: dashed
+  icon: Code/file.svg
+  backgroundColor: "#f8fafc"
+
+- name: Function
+  abstract: true
+  level: callable
+  color: "#6D28D9"
+  icon: Code/function.svg
+
+- name: User
+  subtitle: Workspace member
+  icon: Networking/user.svg
+  description: |
+    End user interacting with the platform through a browser session to upload documents and review extracted summaries.
+
+- name: Client
+  instanceOf: Package
+  subtitle: Browser SPA
+  backgroundColor: "#f0f7ff"
+  children:
+  - name: Web UI
+    instanceOf: React View
+    subtitle: Document workspace
+    description: |
+      Renders the upload dropzone, job status badge, and extracted summary pane using `useDocumentJob` polling hooks.
+  - name: API Client
+    instanceOf: TypeScript Module
+    subtitle: Typed HTTP client
+    description: |
+      Wraps `fetch()` with bearer token injection, retry backoff, and response schema validation.
+
+- name: Server
+  instanceOf: Package
+  subtitle: Backend services
+  backgroundColor: "#f6faf7"
+  children:
+  - name: API Gateway
+    instanceOf: Package
+    children:
+    - name: Document Router
+      instanceOf: FastAPI Router
+      subtitle: "/v1/documents"
+      description: |
+        Validates multipart uploads, verifies JWT sessions against `Auth0`, and enqueues extraction jobs.
+    - name: Status Router
+      instanceOf: FastAPI Router
+      subtitle: "/v1/jobs/{id}"
+      description: |
+        Serves low-latency job progress snapshots cached in `Redis` with fallback reads from `PostgreSQL`.
+  - name: Domain Services
+    instanceOf: Package
+    children:
+    - name: Job Service
+      instanceOf: Python Service
+      subtitle: Orchestration & state
+      description: |
+        Persists initial `JobRecord` rows, issues queue payloads, and enforces workspace quota limits.
+      children:
+      - name: jobs.py
+        instanceOf: Source File
+        file: src/server/services/jobs.py
+        description: |
+          Service module handling durable job creation and worker queue publication.
+        children:
+        - name: create_job
+          instanceOf: Function
+          line: 42
+          signature: "create_job(workspace_id, doc_meta) -> JobRecord"
+          description: |
+            Inserts a `PENDING` job record in `PostgreSQL` inside an explicit transaction.
+        - name: enqueue_job
+          instanceOf: Function
+          line: 56
+          signature: "enqueue_job(job_id) -> None"
+          description: |
+            Publishes the persisted `job_id` onto the `Redis` extraction stream.
+    - name: Auth Verifier
+      instanceOf: Python Service
+      subtitle: JWKS & RBAC
+      description: |
+        Validates incoming OIDC tokens and resolves tenant permissions before domain execution.
+  - name: Workers
+    instanceOf: Package
+    children:
+    - name: Extraction Worker
+      instanceOf: Python Service
+      subtitle: Async queue consumer
+      description: |
+        Pulls pending job IDs from `Redis`, chunks uploaded text, invokes `LLM Provider`, and stores final structured artifacts.
+      children:
+      - name: extract.py
+        instanceOf: Source File
+        file: src/server/workers/extract.py
+        description: |
+          Background worker loop orchestrating queue consumption, document chunking, inference, and persistence.
+        children:
+        - name: consume_next
+          instanceOf: Function
+          line: 20
+          signature: "consume_next(stream) -> JobPayload"
+          description: |
+            Blocks on the `Redis` consumer group and decodes the next queued job payload.
+        - name: chunk_document
+          instanceOf: Function
+          line: 34
+          signature: "chunk_document(text, max_tokens) -> list[Chunk]"
+          description: |
+            Splits extracted text into bounded token windows before invoking `LLM Provider`.
+        - name: persist_result
+          instanceOf: Function
+          line: 58
+          signature: "persist_result(job_id, summary) -> None"
+          description: |
+            Commits structured output to `PostgreSQL` and caches the completed snapshot in `Redis`.
+
+- name: Data Stores
+  instanceOf: Package
+  subtitle: Stateful persistence
+  backgroundColor: "#faf8f5"
+  children:
+  - name: PostgreSQL
+    icon: Dev/postgresql.svg
+    subtitle: Primary relational DB
+    color: "#336791"
+    description: |
+      Stores `documents`, `jobs`, and `extractions` tables as the durable system of record.
+  - name: Redis
+    icon: Dev/redis.svg
+    subtitle: Queue & status cache
+    color: "#DC382D"
+    description: |
+      Backs the asynchronous worker job queue and short-lived job progress cache keys.
+
+- name: External APIs
+  instanceOf: Package
+  subtitle: Third-party providers
+  children:
+  - name: Auth0
+    instanceOf: External Service
+    icon: Networking/encryption.svg
+    subtitle: Identity & JWKS
+    description: |
+      Provides OIDC authentication and public signing keys for session verification.
+  - name: LLM Provider
+    instanceOf: External Service
+    icon: Networking/internet.svg
+    subtitle: Inference API
+    description: |
+      Generates structured JSON summaries and entity extractions from chunked document text.
+
+perspectives:
+- name: Process Document
+  notes: |
+    This perspective traces an end-to-end asynchronous document upload, background LLM extraction, and client status polling cycle.
+    #### Other Perspectives
+    [Authenticate Session] - Validates user sign-in and JWKS key caching
+
+    [Runtime Dependencies] - Static service-to-dependency call graph
+
+    [Data Ownership] - Which services read and write each data store
+
+    [Code Call Graph] - File and function call relationships across job creation and extraction
+
+    [Trace Extraction Worker] - Function-level execution flow inside extract.py
+  sequence:
+    start: User
+    steps:
+    - to: Web UI
+      label: Select and upload file
+      description: |
+        User drops a PDF into the upload zone to start a new extraction job.
+    - to: API Client
+      label: Post multipart payload
+      description: |
+        `Web UI` hands the file stream and workspace ID to `API Client`.
+        ##### [src/client/upload.ts:28](https://github.com/example/doc-intel/blob/a1b2c3d/src/client/upload.ts#L28)
+    - to: Document Router
+      label: POST /v1/documents
+      description: |
+        `API Client` sends an authenticated multipart request over HTTPS.
+        ##### [src/client/api.ts:64](https://github.com/example/doc-intel/blob/a1b2c3d/src/client/api.ts#L64)
+    - subSequence:
+        name: Auth & Job Creation
+        color: "#1525c0"
+        notes: |
+          Synchronously validates caller identity and persists a durable pending job before returning 202 Accepted.
+        steps:
+        - to: Auth Verifier
+          label: Verify bearer token
+          description: |
+            Checks signature and workspace role claims on the incoming JWT.
+            ##### [src/server/routers/documents.py:31](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/routers/documents.py#L31)
+        - to: Document Router
+          label: Caller context
+          color: gray
+        - to: Job Service
+          label: Create extraction job
+          description: |
+            `Document Router` delegates creation of the pending job record and queue dispatch.
+            ##### [src/server/routers/documents.py:39](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/routers/documents.py#L39)
+        - to: PostgreSQL
+          label: Insert pending job row
+          description: |
+            Persists durable metadata and initial `PENDING` status in `jobs`.
+            ##### [src/server/services/jobs.py:52](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/services/jobs.py#L52)
+        - to: Job Service
+          label: Job ID
+          color: gray
+        - toAsync: Redis
+          label: Enqueue job message
+          description: |
+            Pushes the job ID onto the worker stream without blocking the HTTP response.
+            ##### [src/server/services/jobs.py:58](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/services/jobs.py#L58)
+        - to: Document Router
+          label: Accepted job handle
+          color: gray
+    - to: API Client
+      label: 202 Accepted (jobId)
+      color: gray
+    - to: Web UI
+      label: Job ID & pending state
+      color: gray
+    - to: User
+      label: Show processing indicator
+      color: gray
+    - restartAt: Extraction Worker
+      label: Dequeue job in background
+      description: |
+        Background worker wakes up independently to process queued extraction work.
+    - subSequence:
+        name: Async Extraction
+        color: "#1b5e20"
+        notes: |
+          Executes slow LLM inference off the request path and updates both durable and cached state.
+        steps:
+        - to: Redis
+          label: Pop job payload
+          description: |
+            Reads the next job ID from the worker consumer group.
+            ##### [src/server/workers/extract.py:24](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L24)
+        - to: Extraction Worker
+          label: Job payload
+          color: gray
+        - to: LLM Provider
+          label: Request structured summary
+          description: |
+            Streams chunked document text to the external inference API with JSON schema constraints.
+            ##### [src/server/workers/extract.py:47](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L47)
+        - to: Extraction Worker
+          label: Extracted JSON
+          color: gray
+        - to: PostgreSQL
+          label: Save extraction & complete
+          description: |
+            Writes the parsed output and transitions job status to `COMPLETED`.
+            ##### [src/server/workers/extract.py:61](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L61)
+        - to: Extraction Worker
+          label: Commit confirmation
+          color: gray
+        - toAsync: Redis
+          label: Cache completed snapshot
+          description: |
+            Updates the short-lived job status cache so subsequent client polls hit memory.
+            ##### [src/server/workers/extract.py:66](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L66)
+    - restartAt: Web UI
+      label: Poll for completion
+      description: |
+        Client polling timer queries job status until `COMPLETED` is observed.
+    - to: API Client
+      label: Fetch job status
+      description: |
+        Triggers `GET /v1/jobs/{id}` on the polling interval.
+    - to: Status Router
+      label: GET /v1/jobs/{id}
+      description: |
+        Requests the current job status snapshot.
+    - to: Redis
+      label: Read cached status
+      description: |
+        Reads the cached `COMPLETED` payload directly from `Redis`.
+        ##### [src/server/routers/status.py:22](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/routers/status.py#L22)
+    - to: Status Router
+      label: Status snapshot
+      color: gray
+    - to: API Client
+      label: 200 OK (completed)
+      color: gray
+    - to: Web UI
+      label: Extracted summary payload
+      color: gray
+    - to: User
+      label: Render extracted summary
+      color: gray
+
+- name: Authenticate Session
+  notes: |
+    This perspective isolates how user sign-in and JWKS public key caching work before protected API requests succeed.
+  sequence:
+    start: User
+    steps:
+    - to: Web UI
+      label: Click sign in
+      description: |
+        User initiates OIDC PKCE login from the application shell.
+    - to: Auth0
+      label: Redirect for OIDC login
+      description: |
+        `Web UI` redirects the browser to `Auth0` to obtain an authorization code and tokens.
+    - to: Web UI
+      label: Return ID & access tokens
+      color: gray
+    - to: API Client
+      label: Store session token
+      description: |
+        Configures the bearer token on outgoing requests.
+    - to: Document Router
+      label: Send authenticated request
+      description: |
+        Includes `Authorization: Bearer <token>` on first API call.
+    - to: Auth Verifier
+      label: Validate token signature
+      description: |
+        Verifies token claims using cached or fetched JWKS keys.
+    - to: Auth0
+      label: Fetch JWKS on cache miss
+      description: |
+        Downloads public signing keys when the local key cache has expired.
+    - to: Auth Verifier
+      label: Public JWKS keys
+      color: gray
+    - to: Document Router
+      label: Verified workspace principal
+      color: gray
+    - to: API Client
+      label: Authorized response
+      color: gray
+    - to: Web UI
+      label: Render workspace
+      color: gray
+    - to: User
+      label: Active session ready
+      color: gray
+
+- name: Runtime Dependencies
+  color: "#3178c6"
+  orientation: leftToRight
+  notes: |
+    Static dependency graph showing which modules call downstream services or external APIs at runtime.
+  relations:
+  - from: User
+    to: Web UI
+    label: Interacts with
+    description: |
+      Primary browser interface for uploading files and inspecting summaries.
+  - from: Web UI
+    to: API Client, Auth0
+    label: Calls
+    description: |
+      Uses `API Client` for backend endpoints and `Auth0` for OIDC login redirects.
+  - from: API Client
+    to: Document Router, Status Router
+    label: HTTPS JSON / Multipart
+    description: |
+      Dispatches versioned REST calls to the FastAPI gateway.
+  - from: Document Router
+    to: Auth Verifier, Job Service
+    label: Delegates to
+    description: |
+      Authorizes caller context and delegates durable job creation.
+  - from: Status Router
+    to: Redis, PostgreSQL
+    label: Reads status
+    description: |
+      Checks `Redis` cache first and falls back to `PostgreSQL` on cache miss.
+  - from: Auth Verifier
+    to: Auth0
+    label: Fetches JWKS
+    description: |
+      Periodically refreshes OIDC signing keys.
+  - from: Extraction Worker
+    to: LLM Provider
+    label: Streams chunks
+    description: |
+      Invokes external inference endpoints to extract structured JSON.
+
+- name: Data Ownership
+  color: "#1b5e20"
+  orientation: topToBottom
+  notes: |
+    Shows read/write ownership boundaries over stateful databases and caches across backend services.
+  relations:
+  - from: Job Service
+    to: PostgreSQL
+    label: Writes pending jobs
+    description: |
+      Creates initial `jobs` rows inside a transaction.
+  - from: Job Service
+    to: Redis
+    label: Enqueues job IDs
+    description: |
+      Publishes new extraction work items to the worker stream.
+  - from: Extraction Worker
+    to: Redis
+    label: Consumes & caches
+    description: |
+      Dequeues job IDs and writes completed status snapshots.
+  - from: Extraction Worker
+    to: PostgreSQL
+    label: Writes extractions
+    description: |
+      Persists structured extraction outputs and marks jobs complete.
+  - from: Status Router
+    to: Redis, PostgreSQL
+    label: Reads job state
+    description: |
+      Performs read-only status lookups for polling clients.
+
+- name: Code Call Graph
+  scope: code
+  color: "#6D28D9"
+  orientation: leftToRight
+  notes: |
+    Code-level call and I/O relationships across `jobs.py` and `extract.py`. Toggle Depth between `Files` and `Callables` to roll edges up to file boundaries or inspect individual functions.
+  relations:
+  - from: Document Router
+    to: create_job
+    label: Invokes
+    description: |
+      Passes validated upload metadata into `create_job`.
+  - from: create_job
+    to: PostgreSQL
+    label: Inserts job row
+    description: |
+      Persists the new `PENDING` record before queueing work.
+  - from: create_job
+    to: enqueue_job
+    label: Dispatches after commit
+    description: |
+      Triggers queue publication once the database transaction commits.
+  - from: enqueue_job
+    to: Redis
+    label: XADD job stream
+    description: |
+      Writes the job ID message for `consume_next` to pick up.
+  - from: consume_next
+    to: Redis
+    label: XREADGROUP
+    description: |
+      Reads pending job messages from the worker stream.
+  - from: consume_next
+    to: chunk_document
+    label: Splits document text
+    description: |
+      Passes raw document text into bounded chunking before inference.
+  - from: chunk_document
+    to: LLM Provider
+    label: Requests summary
+    description: |
+      Sends chunked windows for structured extraction.
+  - from: chunk_document
+    to: persist_result
+    label: Passes structured JSON
+    description: |
+      Hands validated extraction output to `persist_result`.
+  - from: persist_result
+    to: PostgreSQL
+    label: Updates extraction
+    description: |
+      Writes structured extraction rows and marks the job `COMPLETED`.
+  - from: persist_result
+    to: Redis
+    label: Caches status
+    description: |
+      Updates the short-lived job status key for polling requests.
+
+- name: Trace Extraction Worker
+  scope: code
+  notes: |
+    This perspective traces function-level execution inside `extract.py` from queue consumption through LLM extraction and persistence.
+  sequence:
+    start: Redis
+    steps:
+    - to: consume_next
+      label: Deliver queued job payload
+      description: |
+        `Redis` consumer group yields the next pending job message to `consume_next`.
+        ##### [src/server/workers/extract.py:20](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L20)
+    - to: chunk_document
+      label: Chunk extracted text
+      description: |
+        `consume_next` passes document contents to `chunk_document` to build token-bounded segments.
+        ##### [src/server/workers/extract.py:28](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L28)
+    - to: LLM Provider
+      label: Extract structured summary
+      description: |
+        `chunk_document` sends prompt chunks to `LLM Provider` and collects parsed JSON.
+        ##### [src/server/workers/extract.py:47](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L47)
+    - to: chunk_document
+      label: Structured extraction JSON
+      color: gray
+    - to: persist_result
+      label: Persist output and status
+      description: |
+        Passes extracted JSON to `persist_result` for durable commit and cache update.
+        ##### [src/server/workers/extract.py:55](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L55)
+    - to: PostgreSQL
+      label: Write extraction row
+      description: |
+        Commits structured results and sets job state to `COMPLETED`.
+        ##### [src/server/workers/extract.py:61](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L61)
+    - to: persist_result
+      label: Commit confirmed
+      color: gray
+    - toAsync: Redis
+      label: Cache COMPLETED snapshot
+      description: |
+        Stores the fast-path polling payload in `Redis`.
+        ##### [src/server/workers/extract.py:66](https://github.com/example/doc-intel/blob/a1b2c3d/src/server/workers/extract.py#L66)
+    - to: chunk_document
+      label: Persistence complete
+      color: gray
+    - to: consume_next
+      label: Ack stream entry
+      color: gray
+    - to: Redis
+      label: XACK completed job
+      color: gray
+
+# PLEASE DO NOT REMOVE
+# REPO URL: https://github.com/example/doc-intel
+# COMMIT HASH: a1b2c3d

@@ -1,0 +1,5 @@
+*.html
+!resources/viewer.html
+__pycache__/
+*.pyc
+.DS_Store
